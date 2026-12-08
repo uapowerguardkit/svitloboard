@@ -6,7 +6,7 @@ namespace svb {
 
 void Diagnostics::add(EventLevel level, const String& message) {
   DiagnosticEvent& event = events_[head_];
-  event.uptimeMs = millis();
+  event.time = diagnosticTime(millis());
   event.level = level;
   const size_t length = min(message.length(), sizeof(event.message) - 1);
   memcpy(event.message, message.c_str(), length);

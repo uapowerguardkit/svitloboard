@@ -12,6 +12,32 @@
 #include "WebUiGzip.h"
 
 namespace svb {
+namespace {
+
+void appendDiagnosticTime(String& json, const DiagnosticTime& time) {
+  json += F("\"ms\":");
+  json += time.uptimeMs;
+  json += F(",\"unix\":");
+  json += time.unixSeconds;
+}
+
+void appendAttempt(String& json, const SvitlobotClient::Attempt& attempt) {
+  json += '{';
+  appendDiagnosticTime(json, attempt.time);
+  json += F(",\"durationMs\":");
+  json += attempt.durationMs;
+  json += F(",\"httpCode\":");
+  json += attempt.httpCode;
+  json += F(",\"result\":\"");
+  json += SvitlobotClient::resultName(attempt.result);
+  json += F("\",\"off\":");
+  json += attempt.off ? F("true") : F("false");
+  json += F(",\"custom\":");
+  json += attempt.custom ? F("true") : F("false");
+  json += '}';
+}
+
+}  // namespace
 
 void WebApp::begin() {
 #if defined(ESP8266)
@@ -50,6 +76,7 @@ void WebApp::registerRoutes() {
                    reinterpret_cast<PGM_P>(kWebUiGzip), kWebUiGzipSize);
   });
   server_.on("/api/status", HTTP_GET, [this]() { handleStatus(); });
+  server_.on("/api/requests", HTTP_GET, [this]() { handleRequestHistory(); });
   server_.on("/status-frame", HTTP_GET, [this]() { handleStatusFrame(); });
   server_.on("/api/config", HTTP_GET, [this]() { handleConfig(); });
   server_.on("/api/setup", HTTP_POST, [this]() { handleSetup(); });
@@ -111,60 +138,13 @@ void WebApp::handleStatusFrame() {
 }
 
 void WebApp::handleStatus() {
-#if defined(SVB_PROFILE_MINIMAL)
   const bool handoffVisible = provisioningHandoff_ && wifi_.apActive() &&
                               !deadlineReached(millis(), provisioningHandoffUntil_);
   if (!handoffVisible && !authorize(false)) return;
+  const DiagnosticTime now = diagnosticTime(millis());
+  const uint32_t freeHeap = ESP.getFreeHeap();
   String json;
-  json.reserve(620);
-  json += F("{\"version\":\"");
-  json += kFirmwareVersion;
-  json += F("\",\"board\":\"");
-  json += kBoardName;
-  json += F("\",\"commit\":\"");
-  json += kGitCommit;
-  json += F("\",\"configGeneration\":");
-  json += store_.generation();
-  json += F(",\"features\":{\"ota\":false,\"expert\":false,\"settings\":false,"
-            "\"security\":true,\"wifiProfiles\":3,\"logs\":true},"
-            "\"wifi\":{\"state\":\"");
-  json += wifi_.stateName();
-  json += F("\",\"connected\":");
-  json += wifi_.connected() ? F("true") : F("false");
-  json += F(",\"ssid\":\"");
-  json += jsonEscape(wifi_.connectedSsid());
-  json += F("\",\"ip\":\"");
-  json += wifi_.stationIp();
-  json += F("\",\"apActive\":");
-  json += wifi_.apActive() ? F("true") : F("false");
-  json += F(",\"apIp\":\"");
-  json += wifi_.accessPointIp();
-  json += F("\"},\"api\":{\"backend\":\"");
-  json += reportingBackendName(config_);
-  json += F("\",\"result\":\"");
-  json += api_.resultName();
-  json += F("\",\"httpCode\":");
-  json += api_.httpCode();
-  json += F("},\"events\":[");
-  for (uint8_t index = 0; index < diagnostics_.count(); ++index) {
-    if (index) json += ',';
-    const DiagnosticEvent& event = diagnostics_.newest(index);
-    json += F("{\"ms\":");
-    json += event.uptimeMs;
-    json += F(",\"level\":\"");
-    json += eventLevelName(event.level);
-    json += F("\",\"message\":\"");
-    json += jsonEscape(event.message);
-    json += F("\"}");
-  }
-  json += F("]}");
-  sendJson(200, json);
-#else
-  const bool handoffVisible = provisioningHandoff_ && wifi_.apActive() &&
-                              !deadlineReached(millis(), provisioningHandoffUntil_);
-  if (!handoffVisible && !authorize(false)) return;
-  String json;
-  json.reserve(2740);
+  json.reserve(920 + diagnostics_.count() * 110);
   json += F("{\"version\":\"");
   json += kFirmwareVersion;
   json += F("\",\"board\":\"");
@@ -172,16 +152,23 @@ void WebApp::handleStatus() {
   json += F("\",\"commit\":\"");
   json += kGitCommit;
   json += F("\",\"uptimeMs\":");
-  json += millis();
+  json += now.uptimeMs;
+  json += F(",\"unix\":");
+  json += now.unixSeconds;
   json += F(",\"freeHeap\":");
-  json += ESP.getFreeHeap();
+  json += freeHeap;
   json += F(",\"configGeneration\":");
   json += store_.generation();
+#if defined(SVB_PROFILE_MINIMAL)
+  json += F(",\"features\":{\"ota\":false,\"expert\":false,\"settings\":false,");
+#else
   json += F(",\"features\":{\"ota\":");
   json += SVB_ENABLE_OTA ? F("true") : F("false");
   json += F(",\"expert\":");
   json += SVB_ENABLE_EXPERT ? F("true") : F("false");
-  json += F(",\"settings\":true,\"security\":true,\"wifiProfiles\":3,\"logs\":true},"
+  json += F(",\"settings\":true,");
+#endif
+  json += F("\"security\":true,\"wifiProfiles\":3,\"logs\":true},"
             "\"wifi\":{\"state\":\"");
   json += wifi_.stateName();
   json += F("\",\"connected\":");
@@ -192,14 +179,18 @@ void WebApp::handleStatus() {
   json += wifi_.stationIp();
   json += F("\",\"rssi\":");
   json += wifi_.rssi();
+#if !defined(SVB_PROFILE_MINIMAL)
   json += F(",\"profile\":");
   json += wifi_.activeProfile();
+#endif
   json += F(",\"apActive\":");
   json += wifi_.apActive() ? F("true") : F("false");
   json += F(",\"apIp\":\"");
   json += wifi_.accessPointIp();
+#if !defined(SVB_PROFILE_MINIMAL)
   json += F("\",\"error\":\"");
   json += jsonEscape(wifi_.lastError());
+#endif
   json += F("\"},\"api\":{\"backend\":\"");
   json += reportingBackendName(config_);
   json += F("\",\"result\":\"");
@@ -211,9 +202,28 @@ void WebApp::handleStatus() {
   json += F(",\"lastSuccessMs\":");
   json += api_.lastSuccessMs();
   json += F(",\"clockReady\":");
-  json += api_.clockReady() ? F("true") : F("false");
+  json += now.unixSeconds ? F("true") : F("false");
   json += F(",\"usesTls\":");
   json += reportingUsesTls(config_) ? F("true") : F("false");
+  json += F(",\"requestCount\":");
+  json += api_.requestCount();
+  json += F(",\"errorCount\":");
+  json += api_.errorCount();
+  json += F(",\"heartbeat\":");
+  if (const auto* heartbeat = api_.lastHeartbeat()) {
+    appendAttempt(json, *heartbeat);
+  } else {
+    json += F("null");
+  }
+  json += F(",\"heartbeatSuccess\":");
+  if (const auto* success = api_.lastHeartbeatSuccess()) {
+    json += '{';
+    appendDiagnosticTime(json, *success);
+    json += '}';
+  } else {
+    json += F("null");
+  }
+#if !defined(SVB_PROFILE_MINIMAL)
   json += F(",\"offSupported\":");
   json += config_.reportingBackend == static_cast<uint8_t>(ReportingBackend::Svitlobot)
               ? F("true")
@@ -226,12 +236,14 @@ void WebApp::handleStatus() {
   json += power_.mainsPresent() ? F("true") : F("false");
   json += F(",\"error\":\"");
   json += jsonEscape(power_.validationError());
-  json += F("\"},\"events\":[");
+  json += '"';
+#endif
+  json += F("},\"events\":[");
   for (uint8_t index = 0; index < diagnostics_.count(); ++index) {
     if (index) json += ',';
     const DiagnosticEvent& event = diagnostics_.newest(index);
-    json += F("{\"ms\":");
-    json += event.uptimeMs;
+    json += '{';
+    appendDiagnosticTime(json, event.time);
     json += F(",\"level\":\"");
     json += eventLevelName(event.level);
     json += F("\",\"message\":\"");
@@ -240,7 +252,30 @@ void WebApp::handleStatus() {
   }
   json += F("]}");
   sendJson(200, json);
-#endif
+}
+
+void WebApp::handleRequestHistory() {
+  if (!authorize(false)) return;
+
+  // Stream the history in batches to bound temporary allocations on ESP8266.
+  String chunk;
+  chunk.reserve(820);
+  chunk += F("{\"requestCount\":");
+  chunk += api_.requestCount();
+  chunk += F(",\"attempts\":[");
+  server_.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  sendJson(200, chunk);
+  chunk.remove(0);
+  for (uint8_t index = 0; index < api_.historyCount(); ++index) {
+    if (index) chunk += ',';
+    appendAttempt(chunk, api_.recentAttempt(index));
+    if ((index + 1) % 6 == 0) {
+      server_.sendContent(chunk);
+      chunk.remove(0);
+    }
+  }
+  chunk += F("]}");
+  server_.sendContent(chunk);
 }
 
 void WebApp::handleConfig() {

@@ -31,8 +31,7 @@ const form = {elements, querySelector(selector) {
 nodes.set('#settings', form);
 function q(selector) {
   if (!nodes.has(selector)) nodes.set(selector, {
-    classList: {toggle: (name, enabled) => { classes[selector] = enabled; }},
-    getAttribute: () => 'already-loaded'
+    classList: {toggle: (name, enabled) => { classes[selector] = enabled; }}
   });
   return nodes.get(selector);
 }
@@ -41,7 +40,7 @@ let generation = 0;
 const context = vm.createContext({
   q, document: {activeElement: null}, handoff: false, loading: false,
   busyOperation: false, cfg: null, features: {}, renderedGeneration: -1,
-  scanned: true, renderEvents() {}, renderWifi() {},
+  scanned: true, resultLabels: {}, renderEvents() {}, renderStatus() {}, renderWifi() {},
   api: async url => url === '/api/config' ? config : {
     features: {}, api: {backend: 'svitlobot', result: 'waiting_slot'}, wifi: {},
     configGeneration: generation, commit: 'test', version: 'test'

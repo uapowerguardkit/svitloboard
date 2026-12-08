@@ -15,6 +15,8 @@ uint32_t nowMs = 100;
 uint32_t ntpStartedAt = 0;
 unsigned ntpStarts = 0;
 unsigned checks = 0;
+uint32_t httpDurationMs = 0;
+int responseCode = 200;
 
 struct Request {
   uint32_t atMs;
@@ -44,6 +46,8 @@ struct Device {
   explicit Device(bool slotted = false) {
     nowMs = 100;
     ntpStartedAt = ntpStarts = 0;
+    httpDurationMs = 0;
+    responseCode = 200;
     requests.clear();
     WiFi = HostWiFi{};
     svb::setConfigDefaults(config);
@@ -141,6 +145,68 @@ void delayedRouter(uint32_t unavailableMs, bool slotted, bool slowDhcp = false) 
           "reporting records the resumed automatic heartbeat");
 }
 
+void requestHistory() {
+  using Client = svb::SvitlobotClient;
+#if defined(SVB_PROFILE_MINIMAL)
+  static_assert(Client::kHistoryCapacity == 16, "ESP-01 512 KiB history capacity");
+#else
+  static_assert(Client::kHistoryCapacity == 120, "full history capacity");
+#endif
+  Device device;
+  require(svb::diagnosticTime(nowMs).unixSeconds == 0, "unsynchronized time stays relative");
+  require(!device.reporting.lastHeartbeat() && !device.reporting.lastHeartbeatSuccess(),
+          "no heartbeat has run after boot");
+
+  WiFi.routerAvailable = true;
+  httpDurationMs = 5000;
+  device.waitUntil([] { return !requests.empty(); }, kRecoveryBound);
+  const Request first = requests.front();
+  require(device.reporting.lastHeartbeat()->durationMs == 5000,
+          "the heartbeat records elapsed HTTP time");
+  require(device.reporting.lastHeartbeat()->time.unixSeconds == first.unixSeconds,
+          "the heartbeat records synchronized time at request start");
+  require(device.reporting.lastHeartbeatSuccess()->uptimeMs == first.atMs + 5000,
+          "the last successful heartbeat stores its completion time");
+
+  responseCode = 429;
+  nowMs = first.atMs + 59999;
+  device.tick();
+  require(requests.size() == 1, "scheduled heartbeat waits for its start deadline");
+  ++nowMs;
+  device.tick();
+  const auto failed = *device.reporting.lastHeartbeat();
+  require(requests.size() == 2 && failed.httpCode == 429 &&
+              failed.time.uptimeMs == first.atMs + 60000 && device.reporting.errorCount() == 1,
+          "the next attempt starts on schedule and records the HTTP 429 response");
+  require(device.reporting.lastHeartbeatSuccess()->uptimeMs == first.atMs + 5000,
+          "a failed heartbeat preserves the last successful time");
+
+#if !defined(SVB_PROFILE_MINIMAL)
+  responseCode = 200;
+  device.config.expert.enabled = device.config.expert.offNotificationEnabled = 1;
+  device.reporting.queueOffNotification();
+  device.tick();
+  require(device.reporting.recentAttempt(0).off && device.reporting.lastHeartbeat()->httpCode == 429 &&
+              device.reporting.lastHeartbeatSuccess()->uptimeMs == first.atMs + 5000,
+          "a successful OFF is in history and leaves heartbeat status intact");
+#endif
+  const size_t requestCount = requests.size() + Client::kHistoryCapacity + 2;
+  responseCode = 200;
+  while (requests.size() < requestCount) {
+    nowMs = requests.back().atMs + 60000;
+    device.tick();
+  }
+  require(device.reporting.requestCount() == requestCount && device.reporting.errorCount() == 1,
+          "the reboot counters include requests evicted from history");
+  require(device.reporting.historyCount() == Client::kHistoryCapacity,
+          "request history obeys the hardware profile capacity");
+  for (uint8_t index = 0; index < device.reporting.historyCount(); ++index) {
+    require(device.reporting.recentAttempt(index).time.uptimeMs ==
+                requests[requestCount - 1 - index].atMs,
+            "history preserves newest-first order after wrapping");
+  }
+}
+
 }  // namespace
 
 HostEsp ESP;
@@ -163,10 +229,12 @@ int hostGet(const String& url, bool secure, bool trusted, bool timeoutSet) {
   require(WiFi.status() == WL_CONNECTED && clockSynchronized(),
           "HTTP request requires restored Wi-Fi and a synchronized clock");
   require(secure && trusted && timeoutSet, "production client configures HTTPS trust and timeouts");
-  require(url.startsWith("https://api.svitlobot.in.ua/channelPing?channel_key=K&"),
-          "recovered board sends the configured Svitlobot heartbeat URL");
+  require(url.startsWith("https://api.svitlobot.in.ua/channelPing?channel_key=K&") ||
+              url.startsWith("https://api.svitlobot.in.ua/channelPingOff?channel_key=K&"),
+          "the request uses the configured Svitlobot channel");
   requests.push_back({nowMs, static_cast<uint32_t>(time(nullptr)), url});
-  return 200;
+  nowMs += httpDurationMs;
+  return responseCode;
 }
 
 namespace svb {
@@ -180,5 +248,6 @@ int main() {
   delayedRouter(24 * 60 * 60000, false);
   delayedRouter(180000, true);
   delayedRouter(180000, false, true);
+  requestHistory();
   std::printf("Wi-Fi to reporting integration: %u checks passed\n", checks);
 }

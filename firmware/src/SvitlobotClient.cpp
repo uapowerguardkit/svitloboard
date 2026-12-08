@@ -133,9 +133,8 @@ void SvitlobotClient::loop() {
     }
   }
 
-  const bool minimumDue = lastAttemptMs_ == 0 ||
-      deadlineReached(now, lastAttemptMs_ +
-          static_cast<uint32_t>(kMinimumPingIntervalSeconds) * 1000UL);
+  const bool minimumDue = historyCount_ == 0 ||
+      now - lastAttemptMs_ >= static_cast<uint32_t>(kMinimumPingIntervalSeconds) * 1000UL;
   if (slotted && (result_ == Result::Never || result_ == Result::NoWifi ||
                   result_ == Result::ClockNotReady || result_ == Result::MissingConfiguration)) {
     result_ = Result::WaitingSlot;
@@ -176,7 +175,7 @@ void SvitlobotClient::loop() {
                                config_.pingSlotCount, config_.pingSlotIndex))) {
     pingRequested_ = false;
     sendRequest(false);
-    nextPingMs_ = millis() + static_cast<uint32_t>(config_.pingIntervalSeconds) * 1000UL;
+    nextPingMs_ = lastAttemptMs_ + static_cast<uint32_t>(config_.pingIntervalSeconds) * 1000UL;
   }
 }
 
@@ -216,8 +215,8 @@ String SvitlobotClient::statusPageUrl() const {
   return url;
 }
 
-const char* SvitlobotClient::resultName() const {
-  switch (result_) {
+const char* SvitlobotClient::resultName(Result result) {
+  switch (result) {
     case Result::Never: return "never";
     case Result::Success: return "success";
     case Result::Paused: return "paused";
@@ -235,12 +234,35 @@ bool SvitlobotClient::clockReady() const {
   return time(nullptr) >= static_cast<time_t>(kValidUnixTime);
 }
 
+const SvitlobotClient::Attempt& SvitlobotClient::recentAttempt(uint8_t offset) const {
+  return history_[(historyHead_ + kHistoryCapacity - 1 - offset) % kHistoryCapacity];
+}
+
+void SvitlobotClient::recordAttempt(DiagnosticTime startedAt, uint32_t finishedAtMs, bool off) {
+  const uint32_t elapsedMs = finishedAtMs - startedAt.uptimeMs;
+  const Attempt attempt{startedAt, static_cast<uint16_t>(min<uint32_t>(elapsedMs, UINT16_MAX)),
+                        static_cast<int16_t>(httpCode_), result_, off, customBackend()};
+  history_[historyHead_] = attempt;
+  historyHead_ = (historyHead_ + 1) % kHistoryCapacity;
+  if (historyCount_ < kHistoryCapacity) ++historyCount_;
+  ++requestCount_;
+  if (result_ != Result::Success) ++errorCount_;
+  if (!off) {
+    lastHeartbeat_ = attempt;
+    if (result_ == Result::Success) {
+      heartbeatSucceeded_ = true;
+      lastHeartbeatSuccess_ = diagnosticTime(finishedAtMs);
+    }
+  }
+}
+
 bool SvitlobotClient::sendRequest(bool off) {
   if (!wifi_.connected() || !reportingConfigurationValid(config_) ||
       (off && customBackend())) {
     return false;
   }
-  lastAttemptMs_ = millis();
+  const DiagnosticTime startedAt = diagnosticTime(millis());
+  lastAttemptMs_ = startedAt.uptimeMs;
   httpCode_ = 0;
 
   const String url = requestUrl(off);
@@ -275,26 +297,24 @@ bool SvitlobotClient::sendRequest(bool off) {
     httpCode_ = performGet(plainClient, url, started);
   }
 #endif
+  const uint32_t finishedAtMs = millis();
   if (!started) {
     result_ = tls ? Result::TlsError : Result::HttpError;
     diagnostics_.add(EventLevel::Error,
                      tls ? F("Cannot initialize HTTPS request")
                          : F("Cannot initialize HTTP request"));
-    return false;
-  }
-
-  if (httpCode_ >= 200 && httpCode_ < 300) {
+  } else if (httpCode_ >= 200 && httpCode_ < 300) {
     result_ = Result::Success;
-    lastSuccessMs_ = millis();
+    lastSuccessMs_ = finishedAtMs;
     diagnostics_.add(EventLevel::Info, off ? F("OFF notification accepted")
                                            : F("Heartbeat accepted"));
-    return true;
+  } else {
+    result_ = httpCode_ < 0 && tls ? Result::TlsError : Result::HttpError;
+    String failure = String(off ? F("OFF request failed: ") : F("Ping failed: ")) + httpCode_;
+    diagnostics_.add(EventLevel::Warning, failure);
   }
-
-  result_ = httpCode_ < 0 && tls ? Result::TlsError : Result::HttpError;
-  String failure = String(off ? F("OFF request failed: ") : F("Ping failed: ")) + httpCode_;
-  diagnostics_.add(EventLevel::Warning, failure);
-  return false;
+  recordAttempt(startedAt, finishedAtMs, off);
+  return result_ == Result::Success;
 }
 
 bool SvitlobotClient::customBackend() const {
