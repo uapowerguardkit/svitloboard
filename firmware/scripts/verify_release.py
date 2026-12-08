@@ -261,14 +261,13 @@ def verify_profile_invariants(result: Verification) -> None:
     result.check(web_ui.count("renderedGeneration") >= 2 and
                  "document.activeElement&&document.activeElement.matches('input,select,textarea')" in web_ui,
                  "AJAX refresh must not rebuild forms while the user is editing")
-    result.check(web_ui.count('<iframe id=') == 1 and
-                 '>Оновити статус</button>' in web_ui,
-                 "shared UI must include the status iframe and refresh button")
-    result.check("statusRefreshAfter=now+5000" in web_ui and
-                 "frame.src='/status-frame?refresh='+now" in web_ui,
-                 "status iframe refresh must enforce the agreed five-second cooldown")
-    result.check("contentWindow.location.reload" not in web_ui,
-                 "cross-origin status iframe must be refreshed by replacing its URL")
+    result.check('href="/status-frame"' in web_ui and
+                 '>Статус Світлобот</a>' in web_ui,
+                 "shared UI must expose the channel status through an explicit link")
+    result.check('<summary>Діагностика</summary>' in web_ui and
+                 "if(!diagnosticsOpen()" in web_ui and "api('/api/requests')" in web_ui and
+                 'server_.on("/api/requests", HTTP_GET' in web_app,
+                 "request history must load on demand in the diagnostics accordion")
     result.check('id="setupNetworks"' in web_ui and
                  'name="setupSsidChoice"' in web_ui and
                  "function chooseSetupWifi(" in web_ui and
@@ -381,10 +380,10 @@ def verify_profile_invariants(result: Verification) -> None:
     svitlobot_client = read("firmware/src/SvitlobotClient.cpp")
     result.check('server_.on("/status-frame", HTTP_GET' in web_app and
                  "api_.statusPageUrl()" in web_app,
-                 "status iframe route must authenticate and redirect through SvitlobotClient")
+                 "channel status route must authenticate and redirect through SvitlobotClient")
     result.check("Ключ каналу не налаштовано" in web_app and
                  "Додайте його в секції «СвітлоБот»" in web_app,
-                 "status iframe must explain the valid setup-without-channel-key state")
+                 "channel status route must explain the valid setup-without-channel-key state")
     result.check('F("/status?channel_key=")' in svitlobot_client and
                  "appendUrlEncoded(url, config_.channelKey," in svitlobot_client,
                  "status page URL must contain a URL-encoded channel key")

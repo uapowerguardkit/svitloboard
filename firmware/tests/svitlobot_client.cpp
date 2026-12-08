@@ -38,6 +38,7 @@ class SvitlobotClient {
   PingSlots slots_;
   Result result_ = Result::Never;
   uint32_t lastAttemptMs_ = 0, lastSuccessMs_ = 0, nextPingMs_ = 0;
+  uint8_t historyCount_ = 0;
   uint32_t pingRequestAtMs_ = 0, offRetryAtMs_ = 0, offRetryMs_ = 30000;
   bool clockStarted_ = false, pingRequested_ = false, offQueued_ = false;
   bool succeeds = true;
@@ -59,6 +60,7 @@ class SvitlobotClient {
   void ensureClockStarted() { if (!clockStarted_) { clockStarted_ = true; ++ntpStarts; } }
   bool sendRequest(bool off) {
     lastAttemptMs_ = millis();
+    historyCount_ = 1;
     attempts.push_back({hostMs, hostUnix, off});
     hostMs += httpDuration;
     result_ = succeeds ? Result::Success : Result::HttpError;
@@ -80,17 +82,50 @@ void disabledMode() {
   client.httpDuration = 5000;
   client.begin(); client.at(0);
   assert(client.attempts.size() == 1 && client.ntpStarts == 1);
-  client.at(60); assert(client.attempts.size() == 1);  // Interval starts after HTTP finishes.
-  client.at(65); assert(client.attempts.size() == 2);
+  client.at(59); assert(client.attempts.size() == 1);
+  client.at(60); assert(client.attempts.size() == 2);  // HTTP duration does not change the cadence.
   client.requestPingNow();
-  client.at(94); assert(client.attempts.size() == 2);
-  client.at(95); assert(client.attempts.size() == 3);  // Manual request still observes 30 seconds.
+  client.at(89); assert(client.attempts.size() == 2);
+  client.at(90); assert(client.attempts.size() == 3);  // Manual request still observes 30 seconds.
   client.config_.pingPaused = 1; client.queueOffNotification(); client.at(96);
   assert(client.attempts.size() == 4 && client.attempts.back().off);  // Legacy OFF remains immediate.
 
   SvitlobotClient plain;
   plain.plainHttp(); hostUnix = 0; plain.begin(); plain.loop();
   assert(plain.attempts.size() == 1 && plain.ntpStarts == 0);
+}
+
+void rolloverAndNoCatchUp() {
+  SvitlobotClient client;
+  hostMs = UINT32_MAX - 14999;
+  client.begin();
+  client.loop();
+  hostMs = 44999;
+  client.loop();
+  assert(client.attempts.size() == 1);
+  ++hostMs;
+  client.loop();
+  assert(client.attempts.size() == 2);
+  client.wifi_.online = false;
+  client.at(400);
+  client.wifi_.online = true;
+  client.at(401);
+  client.at(402);
+  assert(client.attempts.size() == 3);
+  client.at(461);
+  assert(client.attempts.size() == 4);
+
+  SvitlobotClient atZero;
+  hostMs = 0;
+  atZero.begin();
+  atZero.loop();
+  atZero.requestPingNow();
+  hostMs = 29999;
+  atZero.loop();
+  assert(atZero.attempts.size() == 1);
+  ++hostMs;
+  atZero.loop();
+  assert(atZero.attempts.size() == 2);
 }
 
 void clockAndStartup() {
@@ -130,11 +165,11 @@ void customIgnoresStoredSlots() {
   plain.httpDuration = 5000;
   hostUnix = 0; plain.loop();
   assert(plain.attempts.size() == 1 && plain.ntpStarts == 0);
-  plain.at(79); assert(plain.attempts.size() == 1);
-  plain.at(80); assert(plain.attempts.size() == 2);
-  plain.requestPingNow(); plain.at(109);
+  plain.at(74); assert(plain.attempts.size() == 1);
+  plain.at(75); assert(plain.attempts.size() == 2);
+  plain.requestPingNow(); plain.at(104);
   assert(plain.attempts.size() == 2);
-  plain.at(110); assert(plain.attempts.size() == 3);
+  plain.at(105); assert(plain.attempts.size() == 3);
 
   // Switching back restores the saved Svitlobot slots, with no overdue burst.
   plain.config_.reportingBackend = static_cast<uint8_t>(ReportingBackend::Svitlobot);
@@ -223,7 +258,7 @@ void requestUrls() {
 }
 
 int main() {
-  disabledMode(); clockAndStartup(); lateWifiAtStartup();
+  disabledMode(); rolloverAndNoCatchUp(); clockAndStartup(); lateWifiAtStartup();
   customIgnoresStoredSlots(); manualDelayedAndFailure();
   offPriorityRetryAndPause(); configChangesAndClockSteps(); requestUrls();
   std::cout << "SvitlobotClient production control flow and request URLs passed\n";

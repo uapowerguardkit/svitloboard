@@ -1,13 +1,27 @@
 #pragma once
 
 #include <Arduino.h>
+#include <time.h>
+
+#include "BuildConfig.h"
 
 namespace svb {
 
 enum class EventLevel : uint8_t { Info, Warning, Error };
 
-struct DiagnosticEvent {
+struct DiagnosticTime {
   uint32_t uptimeMs;
+  uint32_t unixSeconds;
+};
+
+inline DiagnosticTime diagnosticTime(uint32_t uptimeMs) {
+  const time_t unixSeconds = time(nullptr);
+  return {uptimeMs, unixSeconds >= static_cast<time_t>(kValidUnixTime)
+                       ? static_cast<uint32_t>(unixSeconds) : 0};
+}
+
+struct DiagnosticEvent {
+  DiagnosticTime time;
   EventLevel level;
   char message[72];
 };
